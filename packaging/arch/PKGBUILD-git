@@ -1,6 +1,6 @@
 # Maintainer: Richieee <https://github.com/Richieee-0006>
 pkgname=hyprsmartshot-git
-pkgver=2.0.0.r0.g0000000
+pkgver=2.1.0.r0.g0000000
 pkgrel=1
 pkgdesc="Standalone C++23 Wayland screenshot & CV utility crafted for Hyprland (git version)"
 arch=('x86_64' 'aarch64')
@@ -46,7 +46,7 @@ sha256sums=('SKIP'
 
 pkgver() {
     cd "$srcdir/$pkgname"
-    git describe --long --tags --abbrev=7 2>/dev/null | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' || printf "2.0.0.r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+    git describe --long --tags --abbrev=7 2>/dev/null | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' || printf "2.1.0.r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
 }
 
 build() {
