@@ -17,6 +17,13 @@ void SmartSelector::init(int logical_w, int logical_h, double monitor_scale,
     sort_by_rating_ = !(cfg.contains("ui") && cfg["ui"].is_object() &&
                         cfg["ui"].value("sortByRating", true) == false);
 
+    const auto rating_cfg = (cfg.contains("rating") && cfg["rating"].is_object())
+                                ? cfg["rating"] : nlohmann::json::object();
+    learning_ = rating_cfg.value("adaptiveLearning", true);
+    model_ = BoxLearner();
+    model_path_ = BoxLearner::default_path();
+    if (learning_) model_.load(model_path_);
+
     cv_boxes_.clear();
     ai_boxes_.clear();
     hierarchy_.clear();
@@ -72,6 +79,11 @@ void SmartSelector::set_cv_boxes(const std::vector<DetectedBox>& phys_boxes) {
         cb.focus_history_id = b.focus_history_id;
         cb.confidence = b.confidence;
         cb.score = b.score;
+        cb.extent = b.extent;
+        cb.contrast = b.contrast;
+        cb.edge = b.edge_score.value_or(0.84);
+        cb.interior = b.interior_edge ? std::clamp(1.0 - std::max(0.0, *b.interior_edge - 0.18) * 1.15, 0.0, 1.0) : 0.82;
+        cb.wm_class = b.wm_class;
         cv_boxes_.push_back(std::move(cb));
     }
     cv_ready_ = true;
@@ -95,6 +107,8 @@ void SmartSelector::set_ai_boxes(const std::vector<DetectedBox>& phys_boxes) {
         cb.source = "ai";
         cb.confidence = b.confidence;
         cb.score = b.score;
+        cb.extent = b.extent;
+        cb.contrast = b.contrast;
         ai_boxes_.push_back(std::move(cb));
     }
     if (!is_confirmed_ && !is_dragging_ && mode_ != "screen") {
@@ -247,8 +261,40 @@ void SmartSelector::update_hover_candidates(double mx, double my) {
     }
     hierarchy_ = std::move(dedup);
 
+    // 6. Learned ranking: score every candidate with the personal model, hide boxes the user
+    //    keeps rejecting, and start hover on the box the model expects the user to want.
+    if (learning_ && hierarchy_.size() > 1) {
+        const double trust = model_.trust();
+        const size_t n = hierarchy_.size();
+        for (size_t i = 0; i < n; ++i) {
+            hierarchy_[i].learned = (hierarchy_[i].source == "screen")
+                                        ? -1.0 : model_.predict(make_features(hierarchy_[i], i, n));
+        }
+        if (trust >= 0.5) {
+            std::vector<CandidateBox> kept;
+            kept.reserve(n);
+            for (const auto& c : hierarchy_) {
+                if (c.source != "screen" && c.learned >= 0.0 && c.learned < 0.10) continue;
+                kept.push_back(c);
+            }
+            if (!kept.empty()) hierarchy_ = std::move(kept);
+        }
+        if (trust > 0.0) {
+            double best_u = -1.0;
+            int best = 0;
+            for (size_t i = 0; i < hierarchy_.size(); ++i) {
+                const auto& c = hierarchy_[i];
+                if (c.source == "screen") continue;
+                double prior = 1.0 / (1.0 + 0.5 * static_cast<double>(i));
+                double u = trust * c.learned + (1.0 - trust) * prior;
+                if (u > best_u) { best_u = u; best = static_cast<int>(i); }
+            }
+            hierarchy_idx_ = best;
+        }
+    }
+
     if (!hierarchy_.empty()) {
-        apply_preset_box(hierarchy_[0]);
+        apply_preset_box(hierarchy_[static_cast<size_t>(hierarchy_idx_)]);
     }
 }
 
@@ -415,6 +461,65 @@ void SmartSelector::clear_confirmation() {
     is_dragging_ = false;
     if (mode_ == "screen") mode_ = "universal";
     update_hover_candidates(cursor_x_, cursor_y_);
+}
+
+BoxFeatures SmartSelector::make_features(const CandidateBox& c, size_t idx, size_t n) const {
+    BoxFeatures f;
+    const double screen_area = std::max(1.0, static_cast<double>(logical_w_) * logical_h_);
+    f.type = c.type;
+    f.source = c.source;
+    f.wm_class = c.wm_class;
+    f.preset = active_preset_;
+    f.area_frac = c.area / screen_area;
+    f.aspect = (c.h > 0.0) ? c.w / c.h : 1.0;
+    f.cx_frac = (c.x + c.w * 0.5) / logical_w_;
+    f.cy_frac = (c.y + c.h * 0.5) / logical_h_;
+    f.extent = c.extent;
+    f.contrast = c.contrast;
+    f.edge = c.edge;
+    f.interior = c.interior;
+    f.heur = c.confidence;
+    f.floating = c.floating;
+    f.is_layer = c.is_layer;
+    f.is_client = c.is_client;
+    f.rank = static_cast<int>(idx);
+    f.rank_from_top = static_cast<int>(n - 1 - idx);
+    if (idx > 0 && hierarchy_[idx - 1].area > 0.0 && c.area > 0.0)
+        f.child_ratio = std::log(std::max(1.0, c.area / hierarchy_[idx - 1].area));
+    if (idx + 1 < n && c.area > 0.0 && hierarchy_[idx + 1].area > 0.0)
+        f.parent_ratio = std::log(std::max(1.0, hierarchy_[idx + 1].area / c.area));
+    double edge_d = std::min({cursor_x_ - c.x, c.x + c.w - cursor_x_, cursor_y_ - c.y, c.y + c.h - cursor_y_});
+    f.cursor_edge = std::max(0.0, edge_d) / std::max(1.0, std::min(c.w, c.h));
+    return f;
+}
+
+bool SmartSelector::selection_matches(const CandidateBox& c) const {
+    return std::abs(sel_x_ - c.x) <= 8.0 && std::abs(sel_y_ - c.y) <= 8.0 &&
+           std::abs(sel_w_ - c.w) <= 10.0 && std::abs(sel_h_ - c.h) <= 10.0;
+}
+
+void SmartSelector::learn_from_selection(int sign) {
+    if (!learning_ || hierarchy_.empty()) return;
+    const size_t n = hierarchy_.size();
+    const CandidateBox* chosen = selected_candidate();
+    const bool on_candidate = chosen && chosen->source != "screen" && selection_matches(*chosen);
+
+    for (size_t i = 0; i < n; ++i) {
+        const CandidateBox& c = hierarchy_[i];
+        if (c.source == "screen") continue;
+        const BoxFeatures f = make_features(c, i, n);
+        const bool is_chosen = on_candidate && (&c == chosen);
+        if (sign < 0) {
+            if (is_chosen) model_.train(f, 0.0, 1.5);   // explicit dislike on this box
+        } else if (is_chosen) {
+            model_.train(f, 1.0, sign > 0 ? 1.5 : 1.0);
+        } else if (on_candidate) {
+            model_.train(f, 0.0, sign > 0 ? 0.5 : 0.35);   // skipped in favour of the chosen one
+        } else {
+            model_.train(f, 0.0, 0.5);                      // hand-drawn region: no box was right
+        }
+    }
+    model_.save(model_path_);
 }
 
 const CandidateBox* SmartSelector::selected_candidate() const {
