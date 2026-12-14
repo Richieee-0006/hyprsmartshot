@@ -1,6 +1,6 @@
 # Maintainer: Richieee <https://github.com/Richieee-0006>
 pkgname=hyprsmartshot
-pkgver=2.0.0
+pkgver=2.1.0
 pkgrel=1
 pkgdesc="Standalone C++23 Wayland screenshot & CV utility crafted for Hyprland (optional low-RAM daemon)"
 arch=('x86_64' 'aarch64')

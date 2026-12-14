@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(hyprsmartshot VERSION 2.0.0 LANGUAGES C CXX)
+project(hyprsmartshot VERSION 2.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -165,6 +165,7 @@ set(HSS_CORE_SOURCES
     src/core/image_ops.cpp
     src/core/actions.cpp
     src/vision/rating.cpp
+    src/vision/learner.cpp
     src/vision/vision_bridge.cpp
     src/wayland/shm.cpp
     src/wayland/screencopy.cpp
@@ -203,6 +204,7 @@ add_library(hss_vision SHARED
     src/vision/ai_client.cpp
     src/vision/vision_plugin.cpp
     src/vision/rating.cpp
+    src/vision/learner.cpp
     src/core/config.cpp
     src/core/hyprland_ipc.cpp
     src/core/image_ops.cpp

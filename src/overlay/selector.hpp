@@ -1,8 +1,10 @@
 #pragma once
 
 #include "core/hyprland_ipc.hpp"
+#include "vision/learner.hpp"
 #include "vision/rating.hpp"
 
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,6 +32,12 @@ struct CandidateBox {
     int focus_history_id = 999;
     double confidence = 0.80;
     int score = 80;
+    double extent = 1.0;
+    double contrast = 30.0;
+    double edge = 0.84;
+    double interior = 0.82;
+    std::string wm_class;
+    double learned = -1.0;  // model probability for the current hover (-1 = unknown)
 };
 
 class SmartSelector {
@@ -76,6 +84,11 @@ public:
     const std::vector<CandidateBox>& hierarchy() const { return hierarchy_; }
     const CandidateBox* selected_candidate() const;
 
+    // Learn from the user's final choice. sign: +1 explicit like, -1 explicit dislike,
+    // 0 implicit (chose this box by acting on it; skipped candidates become weak negatives).
+    void learn_from_selection(int sign);
+    const BoxLearner& model() const { return model_; }
+
     bool cv_ready() const { return cv_ready_; }
     bool ai_active() const { return !ai_boxes_.empty(); }
 
@@ -85,6 +98,8 @@ private:
     void apply_preset_box(const CandidateBox& b);
     double magnetic_snap(double val, bool horizontal, double threshold = 8.0) const;
     void clamp_selection();
+    BoxFeatures make_features(const CandidateBox& c, size_t idx, size_t n) const;
+    bool selection_matches(const CandidateBox& c) const;
 
     int logical_w_ = 1920;
     int logical_h_ = 1080;
@@ -93,6 +108,9 @@ private:
     std::string active_preset_ = "default";
     nlohmann::json cfg_;
     bool sort_by_rating_ = true;
+    bool learning_ = true;
+    BoxLearner model_;
+    std::filesystem::path model_path_;
 
     std::vector<CandidateBox> cv_boxes_;
     std::vector<CandidateBox> ai_boxes_;
