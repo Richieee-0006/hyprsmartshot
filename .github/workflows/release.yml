@@ -4,14 +4,22 @@ on:
   push:
     tags:
       - "v*.*.*"
+  # Dry run of the Arch package build when the packaging or this workflow changes (nothing is published).
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "packaging/arch/**"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-release:
     name: Package & Release
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -24,10 +32,83 @@ jobs:
           mv "/tmp/$ARCHIVE" .
           sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
 
+      - name: Release notes from CHANGELOG.md
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[" v "\\]" { on=1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "See [CHANGELOG.md](CHANGELOG.md) for details." > release-notes.md
+          fi
+          cat release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
+          body_path: release-notes.md
           files: |
             hyprsmartshot-*.tar.gz
             hyprsmartshot-*.tar.gz.sha256
-          generate_release_notes: true
+
+  arch-package:
+    name: Arch package (x86_64)
+    needs: [build-release]
+    # Run on tags once the release exists; always run on pull_request as a build-only dry run.
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.build-release.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: ver
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          PKGVER="$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD | head -n 1)"
+          if [ "$EVENT" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
+            if [ "v$PKGVER" != "$TAG" ]; then
+              echo "::error::PKGBUILD pkgver ($PKGVER) does not match tag ($TAG)"
+              exit 1
+            fi
+          else
+            TAG="v$PKGVER"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "pkgver=$PKGVER" >> "$GITHUB_OUTPUT"
+
+      - name: Build package in Arch container
+        env:
+          PKGVER: ${{ steps.ver.outputs.pkgver }}
+        run: |
+          mkdir -p out
+          docker run --rm -e PKGVER -v "$PWD:/work" archlinux:base-devel bash -euxo pipefail -c '
+            pacman -Syu --noconfirm git pacman-contrib
+            cd /work/packaging/arch
+            # shellcheck disable=SC1091
+            source ./PKGBUILD
+            pacman -S --needed --noconfirm "${depends[@]}" "${makedepends[@]}"
+            useradd -m builder
+            chown -R builder:builder /work
+            su builder -c "cd /work/packaging/arch && updpkgsums && makepkg -f --noconfirm"
+            cp /work/packaging/arch/*.pkg.tar.zst /work/out/
+            cd /work/out
+            sha256sum *.pkg.tar.zst > "hyprsmartshot-${PKGVER}.pkg.sha256"
+          '
+          ls -l out
+
+      - name: Upload package to the release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          files: |
+            out/*.pkg.tar.zst
+            out/*.pkg.sha256
