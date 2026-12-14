@@ -1,6 +1,6 @@
 pkgbase = hyprsmartshot
 	pkgdesc = Standalone C++23 Wayland screenshot & CV utility crafted for Hyprland (optional low-RAM daemon)
-	pkgver = 2.0.0
+	pkgver = 0.2.1
 	pkgrel = 1
 	url = https://github.com/Richieee-0006/hyprsmartshot
 	arch = x86_64
@@ -30,7 +30,7 @@ pkgbase = hyprsmartshot
 	optdepends = wl-clipboard: Clipboard fallback when compositor lacks ext-data-control-v1
 	optdepends = libcanberra: Camera shutter sound effect
 	optdepends = libnotify: Desktop notifications fallback
-	source = hyprsmartshot-2.0.0.tar.gz::https://github.com/Richieee-0006/hyprsmartshot/archive/refs/tags/v2.0.0.tar.gz
+	source = hyprsmartshot-0.2.1.tar.gz::https://github.com/Richieee-0006/hyprsmartshot/archive/refs/tags/v0.2.1.tar.gz
 	source = hyprsmartshot.desktop
 	sha256sums = SKIP
 	sha256sums = 7947f3de6f3d75c8518a14ba4cd6840565432a5b41609b366bad6e0cee63290f
