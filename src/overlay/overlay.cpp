@@ -307,16 +307,19 @@ int OverlaySession::run(const CaptureRequest& req,
 
         void record_rating(bool liked, bool silent) {
             const CandidateBox* c = selector.selected_candidate();
-            if (!c || (c->source != "cv" && c->source != "ai")) return;
-            RatingEngine::record_feedback(c->type,
-                                          static_cast<int>(std::lround(c->w)),
-                                          static_cast<int>(std::lround(c->h)),
-                                          liked, selector.active_preset(), cfg);
-            if (!silent) {
-                std::string prefix = liked ? ("+ " + i18n.t("ratePositive", "Boosted"))
-                                           : ("− " + i18n.t("rateNegative", "Suppressed"));
-                set_toast(prefix + " (" + c->type + ")");
+            if (!c || (c->source != "cv" && c->source != "ai" && c->source != "client")) return;
+            // Implicit (acting on the box) and explicit feedback both train the contextual model.
+            selector.learn_from_selection(silent ? 0 : (liked ? 1 : -1));
+            if (silent) return;  // legacy per-type bias only moves on explicit +/-
+            if (c->source != "screen") {
+                RatingEngine::record_feedback(c->type,
+                                              static_cast<int>(std::lround(c->w)),
+                                              static_cast<int>(std::lround(c->h)),
+                                              liked, selector.active_preset(), cfg);
             }
+            std::string prefix = liked ? ("+ " + i18n.t("ratePositive", "Boosted"))
+                                       : ("− " + i18n.t("rateNegative", "Suppressed"));
+            set_toast(prefix + " (" + c->type + ")");
         }
 
         void start_ai_detection() {

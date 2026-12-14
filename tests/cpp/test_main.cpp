@@ -365,6 +365,77 @@ void test_cli_binary_contract() {
     g_passed++;
 }
 
+void test_learned_box_ranking() {
+    TempDir td;
+    ::setenv("XDG_STATE_HOME", td.path.c_str(), 1);
+    auto cfg = hss::ConfigManager::default_config();
+
+    auto mk = [](int x, int y, int w, int h, const char* type, const char* cls) {
+        hss::DetectedBox b;
+        b.x = x; b.y = y; b.w = w; b.h = h; b.area = w * h; b.type = type; b.wm_class = cls;
+        b.confidence = 0.80;
+        return b;
+    };
+    // Nested: small button inside a content panel inside the page panel (all same app).
+    std::vector<hss::DetectedBox> boxes = {
+        mk(500, 400, 80, 30, "button", "firefox"),
+        mk(300, 300, 800, 500, "content", "firefox"),
+        mk(100, 100, 1500, 800, "panel", "firefox"),
+    };
+
+    // Baseline: untrained model keeps innermost-first behaviour.
+    {
+        hss::SmartSelector sel;
+        sel.init(1920, 1080, 1.0, "universal", "browser", cfg);
+        sel.set_cv_boxes(boxes);
+        sel.on_pointer_move(520, 410);
+        CHECK(sel.hierarchy_index() == 0);
+        CHECK(sel.selected_candidate()->type == "button");
+    }
+
+    // User repeatedly picks the content panel (and implicitly skips the button).
+    for (int i = 0; i < 40; ++i) {
+        hss::SmartSelector sel;
+        sel.init(1920, 1080, 1.0, "universal", "browser", cfg);
+        sel.set_cv_boxes(boxes);
+        sel.on_pointer_move(520, 410);
+        // find the content panel in the hierarchy and confirm it as the selection
+        for (int k = 0; k < 4 && sel.selected_candidate()->type != "content"; ++k) sel.cycle_hierarchy(1);
+        CHECK(sel.selected_candidate()->type == "content");
+        sel.learn_from_selection(0);
+    }
+
+    // A fresh session (model reloaded from disk) now starts on the content panel.
+    {
+        hss::SmartSelector sel;
+        sel.init(1920, 1080, 1.0, "universal", "browser", cfg);
+        CHECK(sel.model().samples() > 30);
+        sel.set_cv_boxes(boxes);
+        sel.on_pointer_move(520, 410);
+        CHECK(sel.selected_candidate()->type == "content");
+    }
+
+    // Repeated explicit dislikes on the page panel hide it entirely.
+    for (int i = 0; i < 25; ++i) {
+        hss::SmartSelector sel;
+        sel.init(1920, 1080, 1.0, "universal", "browser", cfg);
+        sel.set_cv_boxes(boxes);
+        sel.on_pointer_move(520, 410);
+        for (int k = 0; k < 5 && sel.selected_candidate()->type != "panel"; ++k) sel.cycle_hierarchy(1);
+        if (sel.selected_candidate()->type != "panel") break;  // already hidden
+        sel.learn_from_selection(-1);
+    }
+    {
+        hss::SmartSelector sel;
+        sel.init(1920, 1080, 1.0, "universal", "browser", cfg);
+        sel.set_cv_boxes(boxes);
+        sel.on_pointer_move(520, 410);
+        for (const auto& c : sel.hierarchy()) CHECK(c.type != "panel");
+    }
+    ::unsetenv("XDG_STATE_HOME");
+    g_passed++;
+}
+
 int main() {
     test_config_and_pywal();
     test_i18n();
@@ -374,6 +445,7 @@ int main() {
     test_cv_slot_grid_and_rating_feedback();
     test_ai_box_extraction_and_snapping();
     test_selector_floating_occlusion_guard();
+    test_learned_box_ranking();
     test_cli_binary_contract();
     std::cout << "ALL " << g_passed << " C++ TEST SUITES PASSED\n";
     return 0;

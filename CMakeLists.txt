@@ -165,6 +165,7 @@ set(HSS_CORE_SOURCES
     src/core/image_ops.cpp
     src/core/actions.cpp
     src/vision/rating.cpp
+    src/vision/learner.cpp
     src/vision/vision_bridge.cpp
     src/wayland/shm.cpp
     src/wayland/screencopy.cpp
@@ -203,6 +204,7 @@ add_library(hss_vision SHARED
     src/vision/ai_client.cpp
     src/vision/vision_plugin.cpp
     src/vision/rating.cpp
+    src/vision/learner.cpp
     src/core/config.cpp
     src/core/hyprland_ipc.cpp
     src/core/image_ops.cpp
