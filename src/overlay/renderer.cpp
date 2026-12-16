@@ -30,9 +30,20 @@ struct TextMeasure {
     double h = 0;
 };
 
+// Shared font map created by OverlayRenderer::warm_fonts (nullptr -> Pango's per-thread default).
+PangoFontMap* g_font_map = nullptr;
+
 PangoLayout* make_layout(cairo_t* cr, const std::string& text,
                          const std::string& font_family, double px_size, bool bold = false) {
-    PangoLayout* layout = pango_cairo_create_layout(cr);
+    PangoLayout* layout = nullptr;
+    if (g_font_map) {
+        PangoContext* ctx = pango_font_map_create_context(g_font_map);
+        pango_cairo_update_context(cr, ctx);
+        layout = pango_layout_new(ctx);
+        g_object_unref(ctx);
+    } else {
+        layout = pango_cairo_create_layout(cr);
+    }
     PangoFontDescription* desc = pango_font_description_new();
     pango_font_description_set_family(desc, font_family.c_str());
     pango_font_description_set_absolute_size(desc, px_size * PANGO_SCALE);
@@ -96,6 +107,28 @@ std::string candidate_tag_prefix(const CandidateBox& c, const I18n& i18n) {
 }
 
 }  // namespace
+
+void OverlayRenderer::warm_fonts(const std::string& font_family) {
+    if (g_font_map) return;
+    PangoFontMap* fm = pango_cairo_font_map_new();
+    if (!fm) return;
+    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 256, 64);
+    cairo_t* cr = cairo_create(surf);
+    PangoFontMap* prev = g_font_map;
+    g_font_map = fm;  // make_layout() below must use the new map
+    static const char* kSample = "Aa Žluťoučký kůň 0123 \xF3\xB0\x8D\x89 AI OCR";
+    for (const auto& [px, bold] : {std::pair<double, bool>{12.0, false}, {12.0, true}, {11.0, true}}) {
+        PangoLayout* l = make_layout(cr, kSample, font_family, px, bold);
+        int w = 0, h = 0;
+        pango_layout_get_pixel_size(l, &w, &h);
+        cairo_move_to(cr, 0, 0);
+        pango_cairo_show_layout(cr, l);  // rasterise once so glyph caches are populated
+        g_object_unref(l);
+    }
+    (void)prev;
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+}
 
 void OverlayRenderer::render(uint8_t* dst_bgra, int phys_w, int phys_h, int dst_stride,
                              double scale,

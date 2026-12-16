@@ -436,6 +436,43 @@ void test_learned_box_ranking() {
     g_passed++;
 }
 
+void test_cv_parallel_matches_serial() {
+    // A busy synthetic screen: panels, cards, buttons and text-like stripes.
+    auto img = make_solid_bgra(1600, 900, 30, 30, 36);
+    draw_rect(img, 40, 40, 1500, 60, 45, 45, 55);
+    draw_rect(img, 40, 100, 360, 760, 38, 38, 46, 2, 90, 90, 110);
+    draw_rect(img, 420, 120, 1100, 720, 240, 240, 244);
+    for (int i = 0; i < 6; ++i) {
+        draw_rect(img, 460, 160 + i * 110, 480, 80, 255, 255, 255, 2, 170, 170, 180);
+        for (int l = 0; l < 3; ++l) draw_rect(img, 480, 176 + i * 110 + l * 18, 300 - l * 40, 6, 60, 60, 70);
+        draw_rect(img, 980 + (i % 3) * 170, 180 + (i / 3) * 140, 140, 48, 200, 120, 40, 2, 120, 70, 20);
+    }
+
+    TempDir td;
+    hss::CvDetectionOptions opts;
+    opts.preset_key = "default";
+    opts.explicit_rating_profile = td.path / "rating.json";
+    auto cfg = hss::ConfigManager::default_config();
+
+    auto dump = [&](const hss::CvDetectionResult& r) {
+        nlohmann::json j = nlohmann::json::array();
+        for (const auto& b : r.boxes) j.push_back(b.to_json());
+        return j.dump();
+    };
+
+    ::unsetenv("HSS_CV_SERIAL");
+    auto par1 = hss::CvDetector::detect(img, {}, cfg, opts);
+    auto par2 = hss::CvDetector::detect(img, {}, cfg, opts);
+    ::setenv("HSS_CV_SERIAL", "1", 1);
+    auto ser = hss::CvDetector::detect(img, {}, cfg, opts);
+    ::unsetenv("HSS_CV_SERIAL");
+
+    CHECK(!ser.boxes.empty());
+    CHECK(dump(par1) == dump(ser));
+    CHECK(dump(par2) == dump(ser));
+    g_passed++;
+}
+
 int main() {
     test_config_and_pywal();
     test_i18n();
@@ -446,6 +483,7 @@ int main() {
     test_ai_box_extraction_and_snapping();
     test_selector_floating_occlusion_guard();
     test_learned_box_ranking();
+    test_cv_parallel_matches_serial();
     test_cli_binary_contract();
     std::cout << "ALL " << g_passed << " C++ TEST SUITES PASSED\n";
     return 0;

@@ -32,12 +32,6 @@ char* hss_vision_detect_cv(const uint8_t* bgra, int width, int height, int strid
                            int active_workspace_id, const char* monitor_name,
                            int logical_w, int logical_h, const char* preset_key) {
     try {
-        hss::PixelBuffer img;
-        img.width = width;
-        img.height = height;
-        img.stride = stride;
-        img.data.assign(bgra, bgra + static_cast<size_t>(stride) * height);
-
         nlohmann::json cfg = cfg_json_str ? nlohmann::json::parse(cfg_json_str) : nlohmann::json::object();
 
         hss::MonitorInfo mon;
@@ -58,7 +52,7 @@ char* hss_vision_detect_cv(const uint8_t* bgra, int width, int height, int strid
         opts.active_workspace_id = active_workspace_id;
         opts.preset_key = preset_key ? preset_key : "default";
 
-        auto res = hss::CvDetector::detect(img, clients, cfg, opts);
+        auto res = hss::CvDetector::detect(bgra, width, height, stride, clients, cfg, opts);
         nlohmann::json out = {
             {"ok", true},
             {"elapsed_ms", res.elapsed_ms},

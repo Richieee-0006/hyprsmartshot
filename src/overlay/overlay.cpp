@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
+#include <iomanip>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -158,6 +160,14 @@ uint32_t cursor_shape_for_handle(ResizeHandle h) {
 
 }  // namespace
 
+static std::chrono::steady_clock::time_point g_trace_t0;
+static void trace(const char* what) {
+    static const bool on = std::getenv("HSS_TRACE") != nullptr;
+    if (!on) return;
+    auto dt = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_trace_t0).count();
+    std::cerr << std::fixed << std::setprecision(1) << "[trace] " << what << " +" << dt << " ms abs=" << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count() << "\n";
+}
+
 int OverlaySession::run(const CaptureRequest& req,
                         const nlohmann::json& cfg,
                         const I18n& i18n,
@@ -167,6 +177,7 @@ int OverlaySession::run(const CaptureRequest& req,
                         int daemon_srv_fd,
                         bool* daemon_quit_out) {
     auto t_start = std::chrono::steady_clock::now();
+    g_trace_t0 = t_start;
 
     std::unique_ptr<StandaloneWl> owned_wl;
     WaylandSharedGlobals* wl = shared_wl;
@@ -179,6 +190,7 @@ int OverlaySession::run(const CaptureRequest& req,
         wl = &owned_wl->g;
     }
 
+    trace("wayland connected");
     // 1. Query focused monitor, active window class, and clients/layers over Hyprland UNIX socket (<1 ms)
     MonitorInfo monitor = HyprlandIpc::get_focused_monitor();
     WaylandOutput* target_out = nullptr;
@@ -192,6 +204,28 @@ int OverlaySession::run(const CaptureRequest& req,
     if (!target_out) {
         std::cerr << "Error: No Wayland output found\n";
         return 1;
+    }
+
+    trace("hyprland monitor query");
+
+    // Pick the preset now (cheap IPC) so the CV worker can start loading OpenCV while the
+    // compositor produces the frame; the pixels are handed over right after the capture.
+    std::string active_class = HyprlandIpc::get_active_window_class();
+    std::string preset_key = req.preset.empty() ? ConfigManager::resolve_preset_for_class(cfg, active_class) : req.preset;
+    // Font loading is the slowest part of the first frame; do it while the compositor captures.
+    struct FontWarmup {
+        std::thread t;
+        void join() { if (t.joinable()) t.join(); }
+        ~FontWarmup() { join(); }
+    } font_warmup;
+    {
+        const std::string family = ConfigManager::resolve_palette(cfg).font_family;
+        font_warmup.t = std::thread([family] { OverlayRenderer::warm_fonts(family); });
+    }
+    VisionJob early_cv_job;
+    if (!req.no_cv && req.mode != "full") {
+        early_cv_job = VisionBridge::spawn_cv_job_early(monitor, preset_key, cfg, self_exe);
+        trace("cv worker forked (early)");
     }
 
     // 2. Capture raw BGRA frame directly into RAM via ext-image-copy-capture / wlr-screencopy
@@ -209,6 +243,7 @@ int OverlaySession::run(const CaptureRequest& req,
     auto captured = WaylandScreencopy::capture_output(sh);
     if (!captured || captured->empty()) {
         std::cerr << "Error: Screen capture failed\n";
+        early_cv_job.cancel();
         return 1;
     }
 
@@ -223,15 +258,17 @@ int OverlaySession::run(const CaptureRequest& req,
 
     if (!wl->compositor || !wl->shm || !wl->layer_shell) {
         std::cerr << "Error: Compositor missing wlr-layer-shell support\n";
+        early_cv_job.cancel();
         return 1;
     }
 
+    if (early_cv_job.pid > 0) VisionBridge::feed_cv_job(early_cv_job, *captured);
+    trace("screen captured + frame handed to cv worker");
     PixelBuffer freeze_img = std::move(*captured);
     ThemePalette pal = ConfigManager::resolve_palette(cfg);
     PixelBuffer dimmed_img = ImageOps::make_dimmed_copy(freeze_img, pal.dim_opacity);
 
-    std::string active_class = HyprlandIpc::get_active_window_class();
-    std::string preset_key = req.preset.empty() ? ConfigManager::resolve_preset_for_class(cfg, active_class) : req.preset;
+    trace("dimmed copy made");
 
     double init_scale = (monitor.scale > 0.0) ? monitor.scale : std::max(1, target_out->scale);
     int log_w = std::max(1, static_cast<int>(std::lround(freeze_img.width / init_scale)));
@@ -354,6 +391,7 @@ int OverlaySession::run(const CaptureRequest& req,
             }
 
             double eff_scale = static_cast<double>(phys_w) / static_cast<double>(logical_w);
+            trace("redraw: render start");
             renderer.render(shm_bufs[slot].data(), phys_w, phys_h, shm_bufs[slot].stride(),
                             eff_scale, *freeze_img, *dimmed_img, selector, ui, pal, cfg, i18n);
 
@@ -369,6 +407,7 @@ int OverlaySession::run(const CaptureRequest& req,
             wl_surface_damage_buffer(surface, 0, 0, phys_w, phys_h);
             wl_surface_commit(surface);
             wl_display_flush(wl->display);
+            trace("redraw: committed");
             dirty = false;
             committed_once = true;
         }
@@ -398,12 +437,16 @@ int OverlaySession::run(const CaptureRequest& req,
     if (st.ui.ocr_lang.empty()) st.ui.ocr_lang = "eng";
 
     st.selector.init(log_w, log_h, init_scale, req.mode, preset_key, cfg);
+    trace("selector init (reads model)");
+    font_warmup.join();
+    trace("fonts warmed");
 
     // 3. Spawn COW-forked CV worker (0 persistent OpenCV/TBB RAM in parent, runs parallel to surface map!)
     if (!req.no_cv) {
-        st.cv_job = VisionBridge::spawn_cv_job(freeze_img, monitor, preset_key, st.cfg, self_exe);
+        st.cv_job = std::move(early_cv_job);
     }
 
+    trace("cv worker forked");
     // Auto AI detection if forced or ai.trigger == "auto"
     bool run_ai_auto = (req.ai_force == 1);
     if (req.ai_force < 0 && cfg.contains("ai") && cfg["ai"].is_object()) {
@@ -722,8 +765,10 @@ int OverlaySession::run(const CaptureRequest& req,
 
     if (run_ai_auto) st.start_ai_detection();
 
+    trace("surface created + first commit sent");
     // 5. Main single-threaded poll loop (Wayland events + CV/AI child pipes + toast expiry)
     int wl_fd = wl_display_get_fd(wl->display);
+    bool bench_commit_done = false;
     while (st.running) {
         while (wl_display_prepare_read(wl->display) != 0) {
             wl_display_dispatch_pending(wl->display);
@@ -738,12 +783,13 @@ int OverlaySession::run(const CaptureRequest& req,
         if (st.configured && st.dirty) {
             wl_display_cancel_read(wl->display);
             st.redraw();
-            if (req.benchmark_exit && st.committed_once) {
+            if (req.benchmark_exit && st.committed_once && !bench_commit_done) {
                 auto dt = std::chrono::duration<double, std::milli>(
                               std::chrono::steady_clock::now() - t_start)
                               .count();
                 std::cout << "benchmark_first_commit_ms=" << dt << "\n";
-                st.running = false;
+                bench_commit_done = true;
+                if (!st.cv_job.active()) st.running = false;  // otherwise wait for the CV result below
             }
             continue;
         }
@@ -767,6 +813,13 @@ int OverlaySession::run(const CaptureRequest& req,
                 st.cv_job.buffer.clear();
                 st.selector.set_cv_boxes(st.latest_cv_boxes);
                 st.dirty = true;
+                if (req.benchmark_exit) {
+                    auto dt = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - t_start).count();
+                    std::cout << "benchmark_cv_ready_ms=" << dt
+                              << " boxes=" << st.latest_cv_boxes.size() << "\n";
+                    if (bench_commit_done) st.running = false;
+                }
             }
         }
         if (pr > 0 && pfds[2].fd >= 0 && (pfds[2].revents & (POLLIN | POLLHUP | POLLERR))) {

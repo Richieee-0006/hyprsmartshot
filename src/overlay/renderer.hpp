@@ -69,6 +69,11 @@ struct OverlayUiState {
 
 class OverlayRenderer {
 public:
+    // Builds the process-wide Pango font map and loads the overlay fonts (incl. fallback glyphs).
+    // Blocking and idempotent; run it on a helper thread while waiting for the compositor and join
+    // that thread before the first render() so the first frame does not pay for font loading.
+    static void warm_fonts(const std::string& font_family);
+
     void render(uint8_t* dst_bgra, int phys_w, int phys_h, int dst_stride,
                 double scale,
                 const PixelBuffer& freeze_img,
