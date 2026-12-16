@@ -17,6 +17,6 @@
 ## Checklist
 
 - [ ] My code follows the project's code style and conventions
-- [ ] I have tested these changes locally (`python3 tests/test_i18n.py` and `python3 vision/test_detect_ui.py`)
+- [ ] I have tested these changes locally (`ctest --test-dir build` and `python3 -m unittest discover -s tests`)
 - [ ] My commit messages are concise and follow conventional commits (e.g. `feat: ...`, `fix: ...`, `docs: ...`)
 - [ ] I have updated the documentation / README if applicable
