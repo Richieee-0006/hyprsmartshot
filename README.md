@@ -112,7 +112,7 @@ cd ~/.local/share/hyprsmartshot
 ./install.sh
 ```
 
-The installer builds the native binary with CMake/Ninja (Release) and installs under `~/.local` (`PREFIX` overridable): the binaries into `bin/`, `libhss_vision.so` into `lib/hyprsmartshot/`, the systemd user unit and the default config templates. The legacy QML/Python path is only used when the native toolchain is missing or `HSS_LEGACY=1` is set.
+The installer builds the native binary with CMake/Ninja (Release) and installs under `~/.local` (`PREFIX` overridable): the binaries into `bin/`, `libhss_vision.so` into `lib/hyprsmartshot/`, the systemd user unit and the default config templates. The old Quickshell/Python implementation lives on the `legacy/qml` branch.
 
 Manual build:
 
