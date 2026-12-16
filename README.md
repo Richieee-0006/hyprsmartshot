@@ -30,7 +30,7 @@ Standalone C++23 Wayland screenshot and Computer Vision utility for **Hyprland**
 | :--- | :--- |
 | **Game UI & Inventory Detection** | Sub-60ms OpenCV contour engine automatically detects square slots, rectangular rows, entire inventory grids (e.g. Minecraft, WoW, Diablo, Terraria), dialogue boxes, buttons, and ornate RPG frames down to 10×10 pixels. |
 | **Hierarchical Wheel Zoom** | Seamlessly navigate UI nesting using the mouse scroll wheel (`Scroll Up / Down`) — drill down to a single item slot or zoom out to the containing grid row, full bag container, or game window. |
-| **Instant Freezed Framebuffer** | Leverages `grim` to capture and hold a freeze-frame before spawning the overlay, preventing window-snapping stutter, cursor flicker, or moving elements from desyncing during selection. |
+| **Instant Freezed Framebuffer** | Captures natively via `ext-image-copy-capture-v1` (`wlr-screencopy` fallback) and holds a freeze-frame before spawning the overlay, preventing window-snapping stutter, cursor flicker, or moving elements from desyncing during selection. |
 | **Floating Overlay Prioritization** | Automatically resolves Hyprland window stacking order: floating overlay dialogs and pinned windows take precedence over background tiled windows. |
 | **Magnetic Snapping** | Freehand dragging magnetically snaps selection borders to detected UI bounds, window frames, and screen edges. |
 | **Confirmation Mode & Controls** | Left-click locks the candidate selection into place, spawning a sleek floating action bar directly beneath the cursor with 8 resize handles for precise adjustments. |
@@ -76,20 +76,18 @@ HyprSmartShot is licensed under the permissive **[MIT License](LICENSE)**. Below
 
 | Component | Role | Project License | Compatibility with MIT |
 | :--- | :--- | :--- | :--- |
-| **[QuickShell](https://quickshell.org)** | Wayland QML shell host | **LGPL-3.0** | **Fully Compatible**: HyprSmartShot scripts and QML are independent client code executed by the standalone `quickshell` runtime without modifying the QuickShell library itself. |
-| **[OpenCV (Python)](https://opencv.org)** | Computer Vision contour engine | **Apache-2.0** | **Fully Compatible**: Apache 2.0 is a permissive license that explicitly permits sublicensing and integration into MIT-licensed projects. |
-| **[NumPy](https://numpy.org)** | Matrix & array calculations | **BSD-3-Clause** | **Fully Compatible**: BSD-3-Clause permits incorporation into MIT projects provided copyright notices are preserved. |
-| **[PySide6 (Qt6)](https://wiki.qt.io/Qt_for_Python)** | Native Wayland Pin Window viewer | **LGPL-3.0** | **Fully Compatible**: Invoked as dynamic runtime library; falls back to native viewers (`swayimg`, `imv`, `feh`) if not installed. |
-| **[grim](https://gitlab.freedesktop.org/emersion/grim)** | Screen capture utility | **MIT** | **Fully Compatible**: Identical license terms. |
-| **[slurp](https://github.com/emersion/slurp)** | Screen region selector | **MIT** | **Fully Compatible**: Identical license terms. |
+| **[OpenCV](https://opencv.org)** | Computer vision (box detection), loaded only in a short-lived worker | **Apache-2.0** | **Fully Compatible**: permissive Apache 2.0 license. |
+| **[nlohmann/json](https://github.com/nlohmann/json)** | JSON config and IPC (build-time, header only) | **MIT** | **Fully Compatible**: identical license terms. |
+| **[Cairo](https://www.cairographics.org) / [Pango](https://pango.gnome.org)** | Overlay rendering and text | **LGPL-2.1 / LGPL-2.1+** | **Fully Compatible**: dynamically linked system libraries. |
+| **[GTK4](https://www.gtk.org)** | On-demand settings GUI only (`hyprsmartshot-settings`) | **LGPL-2.1+** | **Fully Compatible**: dynamically linked, separate binary. |
+| **[Pywal](https://github.com/dylanaraps/pywal)** | Optional dynamic colour palette (read from its cache) | **MIT** | **Fully Compatible**: Identical license terms. |
 | **[Satty](https://github.com/gabm/Satty)** | Screenshot annotation editor | **MPL-2.0** | **Fully Compatible**: Satty is executed as an external standalone CLI tool via process isolation (`sh -c`). Weak copyleft (MPL) does not apply to calling scripts. |
 | **[Tesseract](https://github.com/tesseract-ocr/tesseract)** | OCR engine | **Apache-2.0** | **Fully Compatible**: Permissive Apache 2.0 license. |
 | **[wl-clipboard](https://github.com/bugaevc/wl-clipboard)** | Wayland clipboard manager | **GPL-3.0-or-later**| **Fully Compatible**: Invoked as an external command-line utility (`wl-copy`). Subprocess CLI invocation does not constitute a derivative work under GPL terms. |
-| **[Pywal](https://github.com/dylanaraps/pywal)** | Dynamic color generation | **MIT** | **Fully Compatible**: Identical license terms. |
 | **[JetBrainsMono Nerd Font](https://www.nerdfonts.com)** | UI typography | **OFL-1.1** | **Fully Compatible**: Open Font License permits bundling and display. |
 
 > [!NOTE]
-> **Legal Compliance Guarantee**: All external CLI tools (`grim`, `slurp`, `satty`, `wl-copy`, `tesseract`) are decoupled through standard Wayland inter-process communication and POSIX shells. No proprietary or copyleft restrictions are imposed on user installations or derivative workflows.
+> **Legal Compliance Guarantee**: All external CLI tools (`satty`, `wl-copy`, `tesseract`) are decoupled through standard Wayland inter-process communication and POSIX shells. No proprietary or copyleft restrictions are imposed on user installations or derivative workflows.
 
 ---
 
@@ -97,38 +95,32 @@ HyprSmartShot is licensed under the permissive **[MIT License](LICENSE)**. Below
 
 ### 1. Prerequisites (Arch Linux / CachyOS)
 
-Install core packages via `pacman`:
+Runtime and build dependencies (see `packaging/arch/PKGBUILD`):
 
 ```bash
-sudo pacman -S --needed \
-    quickshell-git \
-    grim \
-    slurp \
-    satty \
-    tesseract \
-    tesseract-data-eng \
-    tesseract-data-ces \
-    wl-clipboard \
-    libnotify \
-    python \
-    python-pyside6
+sudo pacman -S --needed cmake ninja pkgconf wayland wayland-protocols cairo pango \
+    libxkbcommon libpng libjpeg-turbo opencv curl nlohmann-json gtk4 systemd-libs
 ```
 
-### 2. Clone & Run Automated Setup
+Optional: `satty` (annotation), `tesseract` + `tesseract-data-eng`/`-ces` (OCR), `wl-clipboard` (clipboard fallback), `libcanberra`, `libnotify`.
 
-Clone the repository to your user data directory and run the installer:
+### 2. Clone & Run Automated Setup
 
 ```bash
 git clone git@github.com:Richieee-0006/hyprsmartshot.git ~/.local/share/hyprsmartshot
 cd ~/.local/share/hyprsmartshot
-chmod +x install.sh
 ./install.sh
 ```
 
-The installer automatically:
-1. Creates an isolated Python virtual environment (`.venv`) and installs `opencv-python-headless` and `numpy`.
-2. Creates a symlink in `~/.local/bin/hyprsmartshot`.
-3. Installs the recommended Catppuccin Satty configuration into `~/.config/satty/config.toml` (if not already customized).
+The installer builds the native binary with CMake/Ninja (Release) and installs under `~/.local` (`PREFIX` overridable): the binaries into `bin/`, `libhss_vision.so` into `lib/hyprsmartshot/`, the systemd user unit and the default config templates. The legacy QML/Python path is only used when the native toolchain is missing or `HSS_LEGACY=1` is set.
+
+Manual build:
+
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=~/.local
+cmake --build build -j"$(nproc)"
+cmake --install build
+```
 
 ---
 
