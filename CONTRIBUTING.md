@@ -12,21 +12,19 @@ Thank you for your interest in contributing to **HyprSmartShot**! We welcome bug
    cd hyprsmartshot
    ```
 
-2. **Prepare the Python virtual environment**:
+2. **Build with the tests enabled** (dependencies: see `packaging/arch/PKGBUILD`):
    ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install --upgrade pip
-   pip install opencv-python-headless numpy
+   cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DENABLE_TESTS=ON
+   cmake --build build -j"$(nproc)"
    ```
 
 3. **Run the test suite**:
    ```bash
-   # Test Computer Vision UI detector:
-   python3 vision/test_detect_ui.py
+   # Native C++ suites (detector, learner, selector, config, ...):
+   ctest --test-dir build --output-on-failure
 
-   # Test Dynamic Localization (i18n):
-   python3 tests/test_i18n.py
+   # Localization and packaging checks (Python standard library only):
+   python3 -m unittest discover -s tests
    ```
 
 ---
@@ -79,6 +77,6 @@ HyprSmartShot provides a dedicated helper script to generate and validate transl
 
 ## Pull Request Process
 
-1. Ensure all tests pass (`vision/test_detect_ui.py` and `tests/test_i18n.py`).
+1. Ensure all tests pass (`ctest --test-dir build` and `python3 -m unittest discover -s tests`).
 2. Fill out the PR template checklist completely.
 3. Keep pull requests focused on a single topic or feature.

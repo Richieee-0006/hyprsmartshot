@@ -46,15 +46,6 @@ body:
       required: true
 
   - type: input
-    id: quickshell-version
-    attributes:
-      label: QuickShell Version
-      description: Output of `quickshell --version`
-      placeholder: "e.g. quickshell 0.0.9"
-    validations:
-      required: true
-
-  - type: input
     id: gpu-driver
     attributes:
       label: GPU & Driver

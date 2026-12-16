@@ -1,6 +1,6 @@
 # Project: HyprSmartShot
 
-Native C++23 Wayland/Hyprland screenshot tool with OpenCV box detection and a per-user learned box ranking. Current release: see `CHANGELOG.md` (scheme `{full}.{major}.{minor}`, tags `vX.Y.Z`). The old Quickshell/QML + Python implementation is kept on branch `legacy/qml`.
+Native C++23 Wayland/Hyprland screenshot tool with OpenCV box detection and a per-user learned box ranking. Current release: see `CHANGELOG.md` (scheme `{full}.{major}.{minor}`, tags `vX.Y.Z`). The old Quickshell/QML + Python implementation was removed from `main` and is kept on branch `legacy/qml`.
 
 ## Architecture
 - **Core binary (`hyprsmartshot`, also `hyprsmartshot-pin`)**: single-threaded Wayland client (`wayland-client`, `wlr-layer-shell`, `ext-image-copy-capture-v1` with `wlr-screencopy` fallback, `ext-data-control-v1`, `xdg-shell`, `viewporter`, `fractional-scale-v1`, `cursor-shape-v1`, Cairo + Pango, `xkbcommon`, libpng/libjpeg). No GPU context, no Qt/QML, no GTK.
@@ -26,10 +26,8 @@ Native C++23 Wayland/Hyprland screenshot tool with OpenCV box detection and a pe
 - `src/overlay/`: layer-shell overlay, renderer, selector.
 - `src/vision/`: CV detector, bridge to the worker, learner, rating, AI client.
 - `src/ipc/`, `src/settings/`, `src/wayland/`: daemon, settings GUI, protocol glue.
-- `tests/cpp/test_main.cpp`: 11 native test suites (`hyprsmartshot_tests`, built with `-DENABLE_TESTS=ON`).
+- `tests/cpp/test_main.cpp`: 11 native test suites (`hyprsmartshot_tests`, built with `-DENABLE_TESTS=ON`); `tests/test_*.py`: localization and packaging checks (Python standard library only).
 - `config/`, `localization/` (`en.json`, `cs.json`), `packaging/`, `protocols/`, `scripts/`.
-- Legacy reference, still tracked until retired: `shell.qml`, `components/`, `vision/*.py`, `bin/`, `tests/*.py`. The CI job `Test Reference Python Detector & i18n` still exercises them.
 
 ## Open Items
 - Publish on the AUR (registration was closed; tracked in the Caelestia Todo tab).
-- Retire the legacy QML/Python files from `main` (kept on `legacy/qml`).
