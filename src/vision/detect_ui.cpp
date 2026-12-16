@@ -1,6 +1,9 @@
 #include "vision/detect_ui.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <future>
+#include <iostream>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -845,14 +848,27 @@ CvDetectionResult CvDetector::detect(const PixelBuffer& img,
                                      const std::vector<ClientWindow>& clients,
                                      const nlohmann::json& cfg,
                                      const CvDetectionOptions& opts) {
+    return detect(img.data.data(), img.width, img.height, img.stride, clients, cfg, opts);
+}
+
+CvDetectionResult CvDetector::detect(const uint8_t* frame, int frame_w, int frame_h, int frame_stride,
+                                     const std::vector<ClientWindow>& clients,
+                                     const nlohmann::json& cfg,
+                                     const CvDetectionOptions& opts) {
     configure_opencv_threads_once();
     auto t0 = std::chrono::steady_clock::now();
+    static const bool trace_on = std::getenv("HSS_TRACE") != nullptr;
+    auto stage = [&](const char* what) {
+        if (!trace_on) return;
+        auto dt = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::cerr << "[cv] " << what << " +" << dt << " ms\n";
+    };
 
     CvDetectionResult res;
-    if (img.empty()) return res;
+    if (!frame || frame_w <= 0 || frame_h <= 0) return res;
 
-    int orig_w = img.width;
-    int orig_h = img.height;
+    int orig_w = frame_w;
+    int orig_h = frame_h;
     res.screen_width = orig_w;
     res.screen_height = orig_h;
     res.preset = opts.preset_key.empty() ? cfg.value("activePreset", std::string("default")) : opts.preset_key;
@@ -870,19 +886,48 @@ CvDetectionResult CvDetector::detect(const PixelBuffer& img,
     bool enable_text = det_cfg.value("enableText", true);
 
     // Zero-copy BGRA Mat wrapping the SHM pixel buffer
-    cv::Mat bgra(orig_h, orig_w, CV_8UC4, const_cast<uint8_t*>(img.data.data()), static_cast<size_t>(img.stride));
+    cv::Mat bgra(orig_h, orig_w, CV_8UC4, const_cast<uint8_t*>(frame), static_cast<size_t>(frame_stride));
     cv::Mat gray;
     cv::cvtColor(bgra, gray, cv::COLOR_BGRA2GRAY);
 
     cv::Mat sat, sqsat;
     cv::integral(gray, sat, sqsat, CV_32S, CV_64F);
 
+    stage("gray+integral");
     // 1. CLAHE + Bilateral filter
     auto clahe = cv::createCLAHE(2.5, cv::Size(8, 8));
     cv::Mat cl, filtered;
     clahe->apply(gray, cl);
     cv::bilateralFilter(cl, filtered, 5, 25.0, 25.0);
 
+    // The text-region pass and the large-scale panel mask only need gray/cl/filtered, so they run
+    // in parallel with the Canny + contour pipeline. HSS_CV_SERIAL=1 evaluates them lazily on the
+    // calling thread instead (same results, used by the determinism test).
+    const auto policy = std::getenv("HSS_CV_SERIAL") ? std::launch::deferred : std::launch::async;
+    std::future<std::vector<DetectedBox>> text_future;
+    if (enable_text) {
+        text_future = std::async(policy, [&]() {
+            return detect_text_regions(gray, sat, sqsat, cl, orig_w, orig_h, det_cfg);
+        });
+    }
+    std::future<cv::Mat> panel_future;
+    if (enable_panels) {
+        panel_future = std::async(policy, [&]() {
+            cv::Mat k_close_l = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+            cv::Mat k_panel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(13, 13));
+            cv::Mat closed_f, grad_f, pe_f, closed_g, grad_g, pe_g, mask;
+            cv::morphologyEx(filtered, closed_f, cv::MORPH_CLOSE, k_panel);
+            cv::morphologyEx(closed_f, grad_f, cv::MORPH_GRADIENT, k_close_l);
+            cv::threshold(grad_f, pe_f, 8, 255, cv::THRESH_BINARY);
+            cv::morphologyEx(gray, closed_g, cv::MORPH_CLOSE, k_panel);
+            cv::morphologyEx(closed_g, grad_g, cv::MORPH_GRADIENT, k_close_l);
+            cv::threshold(grad_g, pe_g, 12, 255, cv::THRESH_BINARY);
+            cv::bitwise_or(pe_f, pe_g, mask);
+            return mask;
+        });
+    }
+
+    stage("CLAHE+bilateral");
     // 2. Multi-threshold Canny + Multi-scale closing
     cv::Mat edges_sharp, edges_dark, edges_raw;
     cv::Canny(filtered, edges_sharp, 28, 85);
@@ -901,20 +946,11 @@ CvDetectionResult CvDetector::detect(const PixelBuffer& img,
     cv::Mat edge_sat;
     cv::integral(edge_bin, edge_sat, CV_32S);
 
-    // 3. Large-scale panel morph mask
+    stage("canny+close+edge integral");
+    // 3. Large-scale panel morph mask (computed concurrently, see above)
     cv::Mat panel_mask;
-    if (enable_panels) {
-        cv::Mat k_panel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(13, 13));
-        cv::Mat closed_f, grad_f, pe_f, closed_g, grad_g, pe_g;
-        cv::morphologyEx(filtered, closed_f, cv::MORPH_CLOSE, k_panel);
-        cv::morphologyEx(closed_f, grad_f, cv::MORPH_GRADIENT, k_close);
-        cv::threshold(grad_f, pe_f, 8, 255, cv::THRESH_BINARY);
-
-        cv::morphologyEx(gray, closed_g, cv::MORPH_CLOSE, k_panel);
-        cv::morphologyEx(closed_g, grad_g, cv::MORPH_GRADIENT, k_close);
-        cv::threshold(grad_g, pe_g, 12, 255, cv::THRESH_BINARY);
-        cv::bitwise_or(pe_f, pe_g, panel_mask);
-    }
+    if (enable_panels) panel_mask = panel_future.get();
+    stage("panel morph mask joined");
 
     std::vector<DetectedBox> raw_boxes;
     std::vector<DetectedBox> client_boxes;
@@ -1095,12 +1131,13 @@ CvDetectionResult CvDetector::detect(const PixelBuffer& img,
         }
     }
 
+    stage("contour passes + slots");
     auto synthesized = enable_grids ? cluster_slots_and_grids(deduped_raw) : std::vector<DetectedBox>{};
     auto col_unions = enable_panels ? cluster_adjacent_columns(deduped_raw) : std::vector<DetectedBox>{};
     auto win_content = enable_win_content ? detect_window_content_areas(gray, client_boxes) : std::vector<DetectedBox>{};
-    auto text_regions = enable_text ? detect_text_regions(gray, sat, sqsat, cl, orig_w, orig_h, det_cfg)
-                                    : std::vector<DetectedBox>{};
+    auto text_regions = enable_text ? text_future.get() : std::vector<DetectedBox>{};
 
+    stage("clusters, window content, text regions");
     std::vector<DetectedBox> all_boxes;
     all_boxes.reserve(deduped_raw.size() + synthesized.size() + col_unions.size() +
                       win_content.size() + text_regions.size());
@@ -1115,6 +1152,7 @@ CvDetectionResult CvDetector::detect(const PixelBuffer& img,
 
     auto final_deduped = deduplicate_boxes(all_boxes, 0.80, 0.90);
 
+    stage("final dedupe");
     std::vector<DetectedBox> clamped;
     clamped.reserve(final_deduped.size());
     for (auto& b : final_deduped) {
@@ -1129,8 +1167,10 @@ CvDetectionResult CvDetector::detect(const PixelBuffer& img,
         clamped.push_back(std::move(b));
     }
 
+    stage("clamp");
     auto rated = RatingEngine::rate_and_filter(clamped, res.preset, cfg, opts.explicit_rating_profile);
 
+    stage("rating");
     std::sort(rated.begin(), rated.end(), [](const DetectedBox& a, const DetectedBox& b) {
         return a.area < b.area;
     });
@@ -1155,6 +1195,7 @@ CvDetectionResult CvDetector::detect(const PixelBuffer& img,
         return a.area > b.area;
     });
 
+    stage("depth calc");
     auto t1 = std::chrono::steady_clock::now();
     res.elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     res.boxes = std::move(rated);

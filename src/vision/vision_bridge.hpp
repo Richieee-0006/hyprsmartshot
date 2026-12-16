@@ -15,6 +15,8 @@ namespace hss {
 struct VisionJob {
     pid_t pid = -1;
     int read_fd = -1;
+    int ctrl_fd = -1;  // early-start jobs: socket used to hand over the frame once captured
+    int shm_fd = -1;   // early-start jobs: memfd carrying the frame pixels
     std::string buffer;
 
     bool active() const { return read_fd >= 0; }
@@ -44,6 +46,15 @@ public:
 
     // Spawn COW-forked child that dlopens libhss_vision.so, runs OpenCV + Hyprland clients/layers,
     // writes boxes JSON to pipe, and exits (0 persistent OpenCV/TBB RAM in parent daemon!)
+    // Start the CV worker BEFORE the screen is captured so the (slow) dlopen of OpenCV overlaps
+    // with the compositor round trip. The frame is handed over later with feed_cv_job().
+    static VisionJob spawn_cv_job_early(const MonitorInfo& monitor,
+                                        const std::string& preset_key,
+                                        const nlohmann::json& cfg,
+                                        const std::string& self_exe = "");
+    // Copy the captured frame into the worker. Returns false (and cancels the job) on failure.
+    static bool feed_cv_job(VisionJob& job, const PixelBuffer& freeze_img);
+
     static VisionJob spawn_cv_job(const PixelBuffer& freeze_img,
                                   const MonitorInfo& monitor,
                                   const std::string& preset_key,

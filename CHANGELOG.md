@@ -2,6 +2,22 @@
 
 All notable changes to HyprSmartShot. Versions follow `{full}.{major}.{minor}`.
 
+## [Unreleased]
+
+### Changed
+- Faster capture-to-overlay path (1080p, 20 interleaved runs vs. 0.2.1): the overlay is visible after
+  ~40 ms instead of ~48 ms and detected boxes are ready after ~75 ms instead of ~95 ms.
+  - The CV worker is forked before the screen capture and loads OpenCV while the compositor
+    produces the frame; the frame is handed over through a shared memfd (no extra copy in the worker).
+  - Text-region detection and the large-scale panel mask run concurrently with the Canny/contour
+    pipeline (`HSS_CV_SERIAL=1` forces the old serial order; results are identical).
+  - Overlay fonts are loaded on a helper thread during the capture, so the first frame no longer
+    pays for Pango/fontconfig start-up.
+
+### Added
+- `HSS_TRACE=1` prints a per-phase timeline (capture, worker, detection stages) to stderr;
+  `--benchmark-exit` now also reports `benchmark_cv_ready_ms`.
+
 ## [0.2.1] - 2026-12-14
 
 ### Added

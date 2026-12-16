@@ -36,6 +36,12 @@ public:
                                     const nlohmann::json& cfg,
                                     const CvDetectionOptions& opts = {});
 
+    // Same detection on a borrowed BGRA frame (no copy), e.g. memory shared with the parent process.
+    static CvDetectionResult detect(const uint8_t* bgra, int width, int height, int stride,
+                                    const std::vector<ClientWindow>& clients,
+                                    const nlohmann::json& cfg,
+                                    const CvDetectionOptions& opts = {});
+
     // Pure algorithmic helpers exposed for unit testing
     static std::vector<DetectedBox> deduplicate_boxes(const std::vector<DetectedBox>& boxes,
                                                       double iou_thresh = 0.72,
